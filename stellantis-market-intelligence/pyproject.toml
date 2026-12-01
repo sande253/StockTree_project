@@ -18,6 +18,8 @@ dependencies = [
   "pydantic>=2.9",
   # Market data (Phase 2+)
   "yfinance>=0.2.44",
+  # Patched Soup Sieve releases require Python 3.11.5 or later.
+  "soupsieve>=4.0; python_full_version >= '3.11.5'",
   # News/filings ingestion (Phase 8+)
   "requests>=2.31",
   "certifi>=2026.10.19",

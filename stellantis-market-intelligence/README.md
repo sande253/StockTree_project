@@ -61,9 +61,14 @@ from periodic ingestion; dashboard values are not real-time quotes.
 
 ### Prerequisites
 
-- Python 3.11+
+- Python 3.11+ (3.11.5 or later recommended)
 - [uv](https://docs.astral.sh/uv/) package manager
 - Groq API key (optional, for AI features)
+
+Python 3.11.0-3.11.4 remain supported for compatibility, but resolve Soup Sieve
+2.10, which has known vulnerabilities (CVE-2026-126190, CVE-2026-126191, and
+CVE-2026-126193). Patched Soup Sieve 4.x requires Python 3.11.5 or later. Use
+3.11.5+ for a clean dependency audit; CI runs on Python 3.11.5.
 
 ### Installation
 

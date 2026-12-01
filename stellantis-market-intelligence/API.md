@@ -145,6 +145,29 @@ Get detailed information for a specific company.
 
 ## Market Data
 
+### GET /api/research
+
+Returns the latest locally published event-prediction and hypothetical-backtest
+report. This endpoint reads a report; it does not train models, download prices,
+or place orders. Authentication follows the normal API rules.
+
+- **200:** report `status` is `succeeded`. The body includes `source_data`,
+  `features`, training-only `eda_training_only`, chronological `validation`,
+  `models`, the training-base-rate and always-positive `baseline`,
+  `selected_model`, held-out `diagnostics` and `predictions`, `backtest`,
+  `latest_prediction`, and `warnings`.
+- **503:** the report has not run, is running, failed, or cannot be read. The
+  response contains its `status` and normally an `error` or explanatory message.
+
+On a successful report, `latest_prediction.status` can be `current`, `stale`,
+`no_event`, or `insufficient_history`. A `stale` result has no current
+`hypothetical_allocation_if_flat`; `no_event` and `insufficient_history` need not
+include a probability. The service rechecks age on each request and adds
+`data_freshness` (`recent` or `stale`). Metrics that cannot be computed, such as a
+21-session rolling return for a shorter window, are `null`. The index benchmark is
+non-investable and excludes dividends; see [README.md](README.md) for assumptions
+and reproduction.
+
 ### GET /api/prices/{ticker}
 
 Get historical price data.

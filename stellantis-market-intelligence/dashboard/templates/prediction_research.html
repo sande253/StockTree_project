@@ -1,0 +1,155 @@
+{% extends "base.html" %}
+{% block title %}Prediction Research{% endblock %}
+{% macro percent(value) -%}
+  {% if value is not none %}{{ "%.2f"|format(value * 100) }}%{% else %}N/A{% endif %}
+{%- endmacro %}
+{% block content %}
+<header>
+  <h1>Prediction Research</h1>
+  <p>Five-session event experiment using past data. Hypothetical results only; no orders or investment advice.</p>
+</header>
+
+{% if report.status != "succeeded" %}
+<section class="card" role="status">
+  <h2>Research {{ report.status|replace('_', ' ') }}</h2>
+  <p>{{ report.get("error", "A research refresh is in progress.") }}</p>
+  <p class="muted">Run the optional research workflow after ingesting enough price and event history.</p>
+</section>
+{% else %}
+<section class="card">
+  <h2>Data and evaluation</h2>
+  <p>Report generated {{ report.generated_at }}. Latest stored STLA session:
+    {{ report.source_data.last_stla_session }} ({{ report.data_freshness }}).</p>
+  <p>{{ report.validation.training_events }} training events,
+    {{ report.validation.purged_training_events }} purged overlapping outcomes,
+    {{ report.validation.holdout_events }} held-out events.
+    Model selected on training folds: <strong>{{ report.selected_model|replace('_', ' ') }}</strong>.</p>
+  <p class="muted">Holdout events {{ report.validation.first_holdout_event }} to
+    {{ report.validation.last_holdout_event }}. {{ report.target }}.</p>
+</section>
+
+<section class="card">
+  <h2>Most recent event</h2>
+  {% set latest = report.latest_prediction %}
+  <p>Status: <strong>{{ latest.status|replace('_', ' ') }}</strong> &middot; as of {{ latest.as_of }}
+    ({{ latest.age_calendar_days }} calendar days old).</p>
+  {% if latest.get("probability_positive") is not none %}
+  <p>Estimated uncalibrated probability of a positive five-session return:
+    <strong>{{ percent(latest.probability_positive) }}</strong>.
+    Model: {{ latest.selected_model|replace('_', ' ') }}.</p>
+  {% if latest.hypothetical_allocation_if_flat is not none %}
+  <p>Hypothetical allocation if flat: {{ percent(latest.hypothetical_allocation_if_flat) }}.</p>
+  {% endif %}
+  {% endif %}
+  <p class="muted">{{ latest.message }}</p>
+</section>
+
+<section class="card">
+  <h2>Held-out strategy comparison</h2>
+  <p class="muted">{{ report.backtest.start }} to {{ report.backtest.end }};
+    {{ report.backtest.fee_bps_per_side }} bps per trade side. The index is a non-investable price proxy.</p>
+  <div class="table-container"><table class="data-table">
+    <thead><tr><th>Strategy</th><th>Final equity</th><th>Return</th><th>CAGR</th>
+      <th>Sharpe</th><th>Max drawdown</th><th>Trades</th></tr></thead>
+    <tbody>
+      {% for label, key in [
+        ("All events", "sim1_all_events"),
+        ("Probability-sized", "sim2_probability_sized"),
+        (report.source_data.market_label ~ " index", "market_index_buy_and_hold"),
+        ("STLA buy and hold", "stla_buy_and_hold")
+      ] %}
+      {% set strategy = report.backtest[key] %}
+      <tr>
+        <td>{{ label }}</td><td>${{ "%.2f"|format(strategy.final_equity) }}</td>
+        <td>{{ percent(strategy.total_return) }}</td><td>{{ percent(strategy.cagr) }}</td>
+        <td>{{ "%.2f"|format(strategy.sharpe_zero_risk_free) if strategy.sharpe_zero_risk_free is not none else "N/A" }}</td>
+        <td>{{ percent(strategy.max_drawdown) }}</td><td>{{ strategy.get("trade_count", "-") }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="muted">CAGR is annualized and can be misleading for short periods. Strategies skip overlapping positions.</p>
+  <div class="research-chart"><canvas id="research-equity" role="img"
+    aria-label="Daily simulated equity for both strategies and the market benchmark"></canvas></div>
+  <p id="research-chart-unavailable" class="muted" role="status" hidden>
+    Chart unavailable. Daily equity values remain available in the JSON report.
+  </p>
+  <noscript><p class="muted">The equity chart requires JavaScript; daily values are in the JSON report.</p></noscript>
+</section>
+
+<section class="card">
+  <h2>Model evaluation</h2>
+  <div class="table-container"><table class="data-table">
+    <thead><tr><th>Model</th><th>Training-fold Brier</th><th>Holdout accuracy</th>
+      <th>Holdout precision</th><th>Holdout Brier</th></tr></thead>
+    <tbody>{% for name, model in report.models.items() %}
+      <tr><td>{{ name|replace('_', ' ') }}</td><td>{{ "%.3f"|format(model.validation_brier) }}</td>
+        <td>{{ percent(model.holdout.accuracy) }}</td><td>{{ percent(model.holdout.precision) }}</td>
+        <td>{{ "%.3f"|format(model.holdout.brier) }}</td></tr>
+    {% endfor %}
+      {% if report.baseline is defined %}
+      <tr><td>Training base-rate baseline</td><td>-</td>
+        <td>{{ percent(report.baseline.holdout.accuracy) }}</td>
+        <td>{{ percent(report.baseline.holdout.precision) }}</td>
+        <td>{{ "%.3f"|format(report.baseline.holdout.brier) }}</td></tr>
+      {% if report.baseline.always_positive_holdout is defined %}
+      <tr><td>Always-positive baseline</td><td>-</td>
+        <td>{{ percent(report.baseline.always_positive_holdout.accuracy) }}</td>
+        <td>{{ percent(report.baseline.always_positive_holdout.precision) }}</td>
+        <td>{{ "%.3f"|format(report.baseline.always_positive_holdout.brier) }}</td></tr>
+      {% endif %}
+      {% endif %}
+    </tbody>
+  </table></div>
+  <p class="muted">Precision is N/A when a model predicts no positive outcomes. Smaller Brier scores are better.</p>
+</section>
+
+<section class="card">
+  <h2>Recent held-out predictions</h2>
+  <div class="table-container"><table class="data-table">
+    <thead><tr><th>Event date</th><th>Probability</th><th>Actual return</th>
+      <th>All-events simulation</th><th>Probability-sized simulation</th></tr></thead>
+    <tbody>{% for row in report.predictions[-20:]|reverse %}
+      <tr><td>{{ row.event_date }}</td><td>{{ percent(row.probability) }}</td>
+        <td>{{ percent(row.future_return) }}</td><td>{{ row.sim1_status|replace('_', ' ') }}</td>
+        <td>{{ row.sim2_status|replace('_', ' ') }}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  <p class="muted">The JSON report includes every prediction, per-event vector returns, executed hypothetical trades,
+    group diagnostics and daily equity.</p>
+</section>
+
+<section class="card">
+  <h2>Limitations</h2>
+  <ul>{% for warning in report.warnings %}<li>{{ warning }}</li>{% endfor %}</ul>
+</section>
+
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  if (typeof Chart === "undefined") {
+    document.querySelector(".research-chart").hidden = true;
+    document.getElementById("research-chart-unavailable").hidden = false;
+    return;
+  }
+  const rows = {{ report.backtest.daily_equity|tojson }};
+  new Chart(document.getElementById("research-equity"), {
+    type: "line",
+    data: {
+      labels: rows.map(row => row.date),
+      datasets: [
+        {label: "All events", data: rows.map(row => row.sim1_all_events), borderColor: "#ffb000", pointRadius: 0},
+        {label: "Probability-sized", data: rows.map(row => row.sim2_probability_sized), borderColor: "#00d4ff", pointRadius: 0},
+        {label: "Market index", data: rows.map(row => row.market_index_buy_and_hold), borderColor: "#c792ea", pointRadius: 0}
+      ]
+    },
+    options: {responsive: true, maintainAspectRatio: false, scales: {y: {title: {display: true, text: "Equity ($)"}}}}
+  });
+});
+</script>
+{% endif %}
+<style>
+.table-container { overflow-x: auto; }
+.research-chart { height: 300px; margin-top: 1.5rem; }
+.card ul { padding-left: 1.5rem; }
+</style>
+{% endblock %}

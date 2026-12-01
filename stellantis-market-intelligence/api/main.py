@@ -71,11 +71,12 @@ def create_app() -> Flask:
     from api.routes.relationships import relationships_bp
     from api.routes.search import search_bp
     from api.routes.reports import reports_bp
+    from api.routes.research import research_bp
     from dashboard.routes import dashboard_bp
 
     for blueprint in (
         health_bp, companies_bp, chat_bp, prices_bp, events_bp, relationships_bp,
-        network_bp, historical_bp, investigate_bp, search_bp, reports_bp,
+        network_bp, historical_bp, investigate_bp, search_bp, reports_bp, research_bp,
     ):
         app.register_blueprint(blueprint, url_prefix="/api")
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -30,6 +31,7 @@ def run_pipeline(
     db_path: Path | str | None = None,
     report_path: Path | str = DEFAULT_REPORT,
     backup_before: bool = True,
+    research: bool | None = None,
 ) -> dict[str, Any]:
     if days < 120:
         raise ValueError("Use at least 120 calendar days for the 60-session analytics warm-up")
@@ -40,6 +42,13 @@ def run_pipeline(
     warehouse.parent.mkdir(parents=True, exist_ok=True)
     lock_path = warehouse.with_suffix(warehouse.suffix + ".pipeline.lock")
     report_path = Path(report_path)
+    if research is None:
+        research_setting = os.getenv("ENABLE_PREDICTION_RESEARCH", "false").strip().lower()
+        if research_setting not in {"true", "false"}:
+            raise ValueError("ENABLE_PREDICTION_RESEARCH must be true or false")
+        research = research_setting == "true"
+    research_path = report_path.parent / "prediction-research-latest.json"
+    research_finished = False
     report: dict[str, Any] = {
         "run_id": uuid4().hex, "status": "running",
         "started_at": datetime.now(timezone.utc).isoformat(),
@@ -73,6 +82,14 @@ def run_pipeline(
         with lock:
             lock.write(report["run_id"])
             lock.flush()
+            if research:
+                _write_report({"status": "running", "started_at": report["started_at"]}, research_path)
+            elif research_path.exists():
+                from analytics.prediction_research import publish_research_failure
+
+                publish_research_failure(
+                    research_path, "Data refresh started without research enabled; rerun the research workflow."
+                )
             try:
                 conn = get_connection(warehouse)
                 conn.close()
@@ -153,6 +170,35 @@ def run_pipeline(
             stage("search-index", lambda: build_vector_store(db_path=warehouse))
             quality = stage("quality", lambda: check_data_quality(warehouse))
             report["quality"] = quality
+            if research:
+                from analytics.benchmark import load_benchmarks
+                from analytics.prediction_data import ResearchDataError
+                from analytics.prediction_research import publish_research_failure, run_research
+
+                def run_prediction_research():
+                    benchmarks = load_benchmarks()
+                    if "market" not in benchmarks or "sector" not in benchmarks:
+                        raise ResearchDataError("Both market and sector benchmarks must be configured")
+                    required = {
+                        "prices:STLA", f"prices:{benchmarks['market']['ticker']}",
+                        f"prices:{benchmarks['sector']['ticker']}", "features:STLA", "events",
+                    }
+                    succeeded = {entry["name"] for entry in report["stages"] if entry["status"] == "succeeded"}
+                    missing = sorted(required - succeeded)
+                    if missing:
+                        raise ResearchDataError(f"Required refresh stages did not succeed: {', '.join(missing)}")
+                    result = run_research(db_path=warehouse, report_path=research_path)
+                    return {
+                        "report": str(research_path),
+                        "selected_model": result["selected_model"],
+                        "holdout_events": result["validation"]["holdout_events"],
+                        "latest_prediction_status": result["latest_prediction"]["status"],
+                    }
+
+                result = stage("prediction-research", run_prediction_research)
+                if result is None:
+                    publish_research_failure(research_path, report["stages"][-1]["error"])
+                research_finished = True
             report["status"] = "succeeded" if (
                 quality is not None and quality["status"] == "ready"
                 and all(entry["status"] == "succeeded" for entry in report["stages"])
@@ -163,6 +209,12 @@ def run_pipeline(
     finally:
         report["finished_at"] = datetime.now(timezone.utc).isoformat()
         try:
+            if research and not research_finished:
+                from analytics.prediction_research import publish_research_failure
+
+                publish_research_failure(
+                    research_path, "Refresh stopped before research completed; check the pipeline report and logs."
+                )
             _write_report(report, report_path)
             _write_report(report, report_path.parent / f"pipeline-{report['run_id']}.json")
         finally:
@@ -175,13 +227,17 @@ def main() -> int:
     parser.add_argument("--days", type=int, default=365)
     parser.add_argument("--full", action="store_true", help="Re-download the full lookback instead of an overlap")
     parser.add_argument("--check-only", action="store_true", help="Check stored data without fetching providers")
+    parser.add_argument(
+        "--research", action="store_true", default=None,
+        help="Also generate the optional prediction and backtest report",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.check_only:
         quality = check_data_quality()
         print(json.dumps(quality, indent=2))
         return 0 if quality["status"] == "ready" else 1
-    result = run_pipeline(days=args.days, full=args.full)
+    result = run_pipeline(days=args.days, full=args.full, research=args.research)
     print(json.dumps(result, indent=2, default=str))
     return 0 if result["status"] == "succeeded" else 1
 

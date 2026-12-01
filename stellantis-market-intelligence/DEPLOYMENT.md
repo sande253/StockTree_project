@@ -106,6 +106,49 @@ uv run --env-file .env python -m ingestion.pipeline
 uv run --env-file .env python -m ingestion.pipeline --check-only
 ```
 
+### Prediction research
+
+Research is optional and disabled by default. Set
+`ENABLE_PREDICTION_RESEARCH=true` alongside `ENABLE_SCHEDULER=true` to include it
+in in-process scheduled and dashboard-triggered refreshes. Alternatively, with
+the server stopped, request it explicitly:
+
+```bash
+uv run --env-file .env python -m ingestion.pipeline --research
+uv run --env-file .env python -m analytics.prediction_research
+```
+
+The second command reuses stored data without downloading. Both paths open the
+warehouse and cannot run as independent writers alongside the web process. The
+standalone command writes `data/reports/prediction-research-latest.json`; the
+dashboard and authenticated `GET /api/research` read that file without running a
+model. Additional runtime and notebook dependencies are locked in `uv.lock`; use
+`uv sync --frozen`, then select the project `.venv` for `research_workflow.ipynb`.
+The notebook's network refresh is opt-in.
+
+On Unix, an external cron job is an alternative **only for an offline deployment
+with the web server and in-process scheduler stopped**. Run it as the service
+account and replace each placeholder with an absolute, appropriately protected
+path:
+
+```cron
+0 6 * * * cd <project-dir> && <uv-executable> run --env-file .env python -m ingestion.pipeline --research >> <log-file> 2>&1
+```
+
+Cron uses its configured timezone; arrange log rotation, nonzero-exit alerting and
+service uptime separately. Never run this concurrently with the live dashboard.
+The daily pipeline uses incremental overlaps, whereas `--full --days 1825`
+re-fetches the requested history. Provider availability may prevent a long history.
+
+Check the `prediction-research` stage in the pipeline report and the latest
+research JSON. A failed stage publishes `unavailable`; an incomplete refresh also
+invalidates the prior research result. A successful research stage does not make
+an otherwise degraded pipeline healthy. `no_event`, insufficient history or stale
+data do not imply a trade. Prices older than seven calendar days are marked stale,
+and the dashboard suppresses the current hypothetical allocation. Even a successful
+report is research only: review the sample size, benchmark coverage and warnings
+before interpreting it.
+
 Latest and immutable reports live under `data/reports/`. Failed/degraded jobs
 append `alerts.jsonl`; optionally set `ALERT_WEBHOOK_URL` to an HTTPS receiver.
 Webhook delivery and external alert handling need deployment-specific testing.

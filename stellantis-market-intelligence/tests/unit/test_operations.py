@@ -62,6 +62,32 @@ def test_report_publication_with_concurrent_readers(tmp_path):
         assert all(status == "running" for status in executor.map(update, range(150)))
 
 
+def test_report_publication_retries_transient_windows_access_denials(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+
+    from storage.artifacts import read_json, write_json
+
+    if os.name != "nt":
+        pytest.skip("Windows-specific sharing violations")
+    original = Path.replace
+    calls = []
+
+    def replace_with_transient_failure(path, target):
+        calls.append(path)
+        if len(calls) == 1:
+            error = PermissionError("temporarily locked")
+            error.winerror = 32
+            raise error
+        return original(path, target)
+
+    monkeypatch.setattr(Path, "replace", replace_with_transient_failure)
+    report = tmp_path / "latest.json"
+    write_json(report, {"status": "succeeded"})
+    assert len(calls) == 2
+    assert read_json(report)["status"] == "succeeded"
+
+
 def test_maintenance_runs_in_process_and_rejects_overlap(tmp_path, monkeypatch):
     import threading
     from flask import Flask

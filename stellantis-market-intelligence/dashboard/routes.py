@@ -134,6 +134,14 @@ def historical_events():
     )
 
 
+@dashboard_bp.get("/research")
+def prediction_research():
+    """Display the last published research experiment, never live orders."""
+    from api.services.research_service import get_research_report
+
+    return render_template("prediction_research.html", report=get_research_report())
+
+
 @dashboard_bp.get("/investigate")
 def ai_investigation():
     """Evidence-grounded chat for questions about stored STLA events and relationships."""

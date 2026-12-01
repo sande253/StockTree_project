@@ -91,6 +91,57 @@ def test_pipeline_stage_order_and_partial_failure(tmp_path, monkeypatch, fail_pr
         assert failed["error"] == "provider unavailable"
 
 
+@pytest.mark.parametrize("fail_market", [False, True])
+def test_pipeline_opt_in_research_and_upstream_failure(tmp_path, monkeypatch, fail_market):
+    from storage.artifacts import read_json, write_json
+
+    calls = []
+
+    def prices(*args, **kwargs):
+        if fail_market and kwargs["ticker"] == "^GSPC":
+            raise RuntimeError("market provider unavailable")
+        return {"rows_ingested": 90}
+
+    def research(*, db_path, report_path):
+        calls.append("research")
+        payload = {
+            "status": "succeeded", "selected_model": "decision_tree",
+            "validation": {"holdout_events": 6}, "latest_prediction": {"status": "no_event"},
+        }
+        write_json(report_path, payload)
+        return payload
+
+    monkeypatch.setattr("ingestion.pipeline.configured_tickers", lambda: ["STLA", "^GSPC", "CARZ"])
+    monkeypatch.setattr("storage.load_companies.upsert_companies", lambda *args, **kwargs: 1)
+    monkeypatch.setattr("relationships.graph.load_and_store_relationships", lambda **kwargs: 1)
+    monkeypatch.setattr("ingestion.market_data.ingest_price_history", prices)
+    monkeypatch.setattr("ingestion.news.ingest_all_sources", lambda **kwargs: {
+        "sources_configured": 1, "sources_failed": [], "articles_persisted": 1,
+    })
+    monkeypatch.setattr("analytics.features.compute_and_store_price_features", lambda *args, **kwargs: 90)
+    monkeypatch.setattr("analytics.correlation.compute_and_store_universe_correlations", lambda **kwargs: {"skipped": []})
+    monkeypatch.setattr("events.detector.detect_and_store_events", lambda *args, **kwargs: 0)
+    monkeypatch.setattr("events.detector.enrich_events", lambda *args, **kwargs: None)
+    monkeypatch.setattr("events.fingerprint.build_and_store_fingerprints", lambda **kwargs: 0)
+    monkeypatch.setattr("ai.vector_store.build_vector_store", lambda **kwargs: {"chunks": 10})
+    monkeypatch.setattr("ingestion.pipeline.check_data_quality", lambda *args, **kwargs: {"status": "ready"})
+    monkeypatch.setattr("analytics.prediction_research.run_research", research)
+    result = run_pipeline(
+        db_path=tmp_path / "market.duckdb", report_path=tmp_path / "pipeline.json", research=True
+    )
+    saved = read_json(tmp_path / "prediction-research-latest.json")
+    if fail_market:
+        assert calls == []
+        assert result["status"] == "degraded"
+        assert saved["status"] == "unavailable"
+        assert "prices:^GSPC" in saved["error"]
+    else:
+        assert calls == ["research"]
+        assert result["status"] == "succeeded"
+        assert saved["status"] == "succeeded"
+        assert next(stage for stage in result["stages"] if stage["name"] == "prediction-research")["status"] == "succeeded"
+
+
 def test_legacy_single_ticker_command_calls_real_ingestor(monkeypatch):
     import sys
     from scripts import ingest_market_data

@@ -29,6 +29,9 @@
       <a href="{{ url_for('dashboard.historical_events') }}" {% if request.endpoint == 'dashboard.historical_events' %}class="active" aria-current="page"{% endif %}>
         Historical
       </a>
+      <a href="{{ url_for('dashboard.prediction_research') }}" {% if request.endpoint == 'dashboard.prediction_research' %}class="active" aria-current="page"{% endif %}>
+        Research
+      </a>
       <a href="{{ url_for('dashboard.ai_investigation') }}" {% if request.endpoint == 'dashboard.ai_investigation' %}class="active" aria-current="page"{% endif %}>
         AI Investigation
       </a>
